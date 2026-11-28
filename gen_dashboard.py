@@ -480,6 +480,9 @@ if __name__ == "__main__":
     model = build()
     with open("grafana-dashboard.json", "w") as f:
         json.dump({"dashboard": model, "folderUid": None, "message": "regenerate: underscored names, group by tags", "overwrite": True}, f, indent=2)
+    # raw model for the Grafana provisioning of the docker compose stack
+    with open("grafana/provisioning/dashboards/otel-metrics-demo.json", "w") as f:
+        json.dump(model, f, indent=2)
     n_queries = sum(len(p["targets"]) for _t, _d, ps in ROWS for p in ps)
     n_panels = sum(len(ps) for _t, _d, ps in ROWS)
     print(f"panels={n_panels} queries={n_queries}")

@@ -351,58 +351,70 @@ async def aiokafka_workload() -> None:
 async def messaging_keep_alive() -> None:
     """Steady publish/consume traffic so the messaging panels stay live.
 
-    The Kafka consumer polls the topic regularly so the receive metrics
-    keep flowing between publishes.
+    Retries until the broker is reachable, so the app also starts cleanly in
+    docker compose before RabbitMQ finishes initializing.
     """
     import aio_pika
 
-    connection = await aio_pika.connect(AMQP_URL)
-    try:
-        channel = await connection.channel()
-        exchange = await channel.declare_exchange("demo.exchange", aio_pika.ExchangeType.DIRECT)
-        queue = await channel.declare_queue("demo.queue", durable=True)
-        await queue.bind(exchange, "demo.key")
+    while True:
+        try:
+            connection = await aio_pika.connect(AMQP_URL)
+            try:
+                channel = await connection.channel()
+                exchange = await channel.declare_exchange("demo.exchange", aio_pika.ExchangeType.DIRECT)
+                queue = await channel.declare_queue("demo.queue", durable=True)
+                await queue.bind(exchange, "demo.key")
 
-        async def on_message(message: aio_pika.abc.AbstractIncomingMessage) -> None:
-            await message.ack()
+                async def on_message(message: aio_pika.abc.AbstractIncomingMessage) -> None:
+                    await message.ack()
 
-        await queue.consume(on_message)
-        while True:
-            await exchange.publish(aio_pika.Message(body=b"tick"), routing_key="demo.key")
-            await asyncio.sleep(10)
-    finally:
-        await connection.close()
+                await queue.consume(on_message)
+                while True:
+                    await exchange.publish(aio_pika.Message(body=b"tick"), routing_key="demo.key")
+                    await asyncio.sleep(10)
+            finally:
+                await connection.close()
+        except Exception:
+            log.exception("messaging keep-alive failed, retrying in 5s")
+            await asyncio.sleep(5)
 
 
 async def kafka_keep_alive() -> None:
+    """Steady send/receive traffic, retrying until the broker is reachable."""
     import aiokafka
 
     topic = "demo-topic"
-    producer = aiokafka.AIOKafkaProducer(bootstrap_servers=KAFKA_BOOTSTRAP)
-    await producer.start()
-    consumer = aiokafka.AIOKafkaConsumer(
-        topic,
-        bootstrap_servers=KAFKA_BOOTSTRAP,
-        group_id="metrics-demo",
-        auto_offset_reset="earliest",
-        consumer_timeout_ms=500,
-    )
-    await consumer.start()
-    try:
-        ticks = 0
-        while True:
-            await producer.send_and_wait(topic, b"tick")
-            # poll regularly so the receive metrics keep flowing
-            if ticks % 2 == 0:
-                try:
-                    await consumer.getone()
-                except Exception:
-                    pass
-            ticks += 1
-            await asyncio.sleep(1)
-    finally:
-        await producer.stop()
-        await consumer.stop()
+    while True:
+        producer = aiokafka.AIOKafkaProducer(bootstrap_servers=KAFKA_BOOTSTRAP)
+        try:
+            await producer.start()
+            consumer = aiokafka.AIOKafkaConsumer(
+                topic,
+                bootstrap_servers=KAFKA_BOOTSTRAP,
+                group_id="metrics-demo",
+                auto_offset_reset="earliest",
+                consumer_timeout_ms=500,
+            )
+            await consumer.start()
+            try:
+                ticks = 0
+                while True:
+                    await producer.send_and_wait(topic, b"tick")
+                    # poll regularly so the receive metrics keep flowing
+                    if ticks % 2 == 0:
+                        try:
+                            await consumer.getone()
+                        except Exception:
+                            pass
+                    ticks += 1
+                    await asyncio.sleep(1)
+            finally:
+                await consumer.stop()
+        except Exception:
+            log.exception("kafka keep-alive failed, retrying in 5s")
+            await asyncio.sleep(5)
+        finally:
+            await producer.stop()
 
 
 async def inject_errors() -> None:

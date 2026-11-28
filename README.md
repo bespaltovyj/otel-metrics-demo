@@ -1,8 +1,24 @@
 # OpenTelemetry instrumentation metrics demo
 
-A small application that exercises the metric branches of
-`opentelemetry-python-contrib` and exposes the result at
-`http://localhost:9464/metrics` (Prometheus format).
+A demo application for verifying the metric work in the
+`opentelemetry-python-contrib` instrumentation packages and for diagnosing
+those metrics in a live system.
+
+It exists to:
+
+* **verify instrumentation changes before proposing them upstream** — every
+  `feature/metrics-*` branch (grpc, aiohttp-client, redis, sqlalchemy,
+  threading, asyncio, aio-pika, aiokafka) is exercised end to end, and the
+  reported metric names, types, attribute names and value types can be
+  checked against the semantic conventions;
+* **diagnose metrics** — a ready-made Grafana dashboard shows all reported
+  metrics grouped by their tags, while the app continuously produces both
+  successful and failing calls, so `error.type` and status-code tags are
+  always visible in the panels.
+
+The application runs workloads through every instrumented library and
+exposes the collected metrics at `http://localhost:9464/metrics`
+(Prometheus format) while also pushing them over OTLP to a collector.
 
 ## Metric branches covered
 
@@ -17,7 +33,29 @@ A small application that exercises the metric branches of
 | `feature/metrics-aio-pika` | `messaging.client.operation.duration`, `messaging.client.sent.messages`, `messaging.process.duration`, `messaging.client.consumed.messages` |
 | `feature/metrics-aiokafka` | `messaging.client.*` for send/receive |
 
-## Run
+## Run with Docker Compose
+
+The fastest way: the compose stack starts the app, the brokers it talks to
+(PostgreSQL, RabbitMQ, Kafka, Valkey), the OpenTelemetry collector,
+VictoriaMetrics and Grafana with the dashboard provisioned automatically.
+
+```sh
+docker compose up -d --build
+docker compose logs -f app
+```
+
+Then open:
+
+* Grafana: http://127.0.0.1:3000 (admin/admin) — dashboard
+  "OTel instrumentation metrics demo" is already imported;
+* the app's Prometheus endpoint: http://127.0.0.1:9464/metrics.
+
+Broker ports are also published on 127.0.0.1 for debugging: 5432 (postgres),
+5672 and 15672 (rabbitmq, management UI), 29092 (kafka), 6379 (valkey).
+
+`docker compose down` keeps the data in named volumes, `down -v` deletes them.
+
+## Run locally (without containers)
 
 Install the instrumentations from the `feature/metrics-all` branch of the
 fork and the runtime dependencies:

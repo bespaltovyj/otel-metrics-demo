@@ -1,0 +1,183 @@
+# Docker compose для демо: приложение + брокеры + стек метрик.
+# Формат Compose Specification: работает с `docker compose` и `podman compose`.
+#
+#   docker compose up -d --build
+#   docker compose logs -f app
+#   docker compose down            (данные в named volumes сохраняются, down -v удаляет)
+#
+# После старта:
+#   Grafana:    http://127.0.0.1:3000  (admin/admin), дашборд "OTel instrumentation metrics demo"
+#   Prometheus: http://127.0.0.1:9464/metrics (эндпоинт приложения)
+# Отладка брокеров с хоста: 127.0.0.1:5432 (postgres), :5672/:15672 (rabbitmq),
+#   :29092 (kafka), :6379 (valkey).
+
+name: otel-metrics-demo
+
+services:
+  # ============================================================== app
+  # Демо-приложение: гоняет ворклоады через все инструментации и шлёт метрики
+  # OTLP/HTTP в otel-collector (и отдаёт их же на :9464 в формате Prometheus).
+  # Образ собирает Dockerfile: инструментации ставятся из ветки feature/metrics-all.
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      POSTGRES_DSN: postgresql://postgres:postgres@postgres:5432/postgres
+      AMQP_URL: amqp://rabbitmq:rabbitmq@rabbitmq:5672/
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REDIS_HOST: valkey
+      REDIS_PORT: "6379"
+    ports:
+      - "127.0.0.1:9464:9464"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+
+  # ============================================================== otel-collector
+  # Приём OTLP (4317 gRPC, 4318 HTTP) от приложения, запись в VictoriaMetrics
+  # через Prometheus remote write. Санитизация имён (точки -> подчёркивания)
+  # происходит на приёме в VictoriaMetrics (-usePromCompatibleNaming), поэтому
+  # запросы дашборда используют underscored-имена.
+  otel-collector:
+    image: docker.io/otel/opentelemetry-collector-contrib:0.164.0
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./collector/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - victoria-metrics
+
+  # ============================================================== victoria-metrics
+  # Хранилище метрик. -usePromCompatibleNaming: точки в именах метрик и лейблах
+  # становятся "_" на приёме (Prometheus-совместимость), как в запросах дашборда.
+  victoria-metrics:
+    image: docker.io/victoriametrics/victoria-metrics:v1.155.0
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=30d
+      - -usePromCompatibleNaming
+    volumes:
+      - victoria-metrics:/storage
+    mem_limit: 1g
+
+  # ============================================================== grafana
+  # Дашборд и источник данных провижнятся из ./grafana/provisioning
+  # (datasources + dashboards), руками импортировать ничего не нужно.
+  grafana:
+    image: docker.io/grafana/grafana:12.1.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - victoria-metrics
+
+  # ============================================================== postgres
+  # Цель SQLAlchemy-ворклоада.
+  postgres:
+    image: docker.io/library/postgres:18.6-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    mem_limit: 512m
+
+  # ============================================================== rabbitmq
+  # Брокер AMQP для aio-pika. Management UI — на 127.0.0.1:15672.
+  rabbitmq:
+    image: docker.io/library/rabbitmq:4-management
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-rabbitmq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-rabbitmq}
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    mem_limit: 512m
+
+  # ============================================================== kafka
+  # KRaft-режим (без ZooKeeper), один брокер. Из контейнеров — kafka:9092,
+  # с хоста — 127.0.0.1:29092.
+  kafka:
+    image: docker.io/apache/kafka:3.9.2
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,PLAINTEXT_HOST://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://127.0.0.1:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+    ports:
+      - "127.0.0.1:29092:29092"
+    volumes:
+      - kafka:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/9092'"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+    mem_limit: 1g
+
+  # ============================================================== valkey
+  # Кеш для redis-ворклоада (форк Redis).
+  valkey:
+    image: docker.io/valkey/valkey:8.1-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - valkey:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    mem_limit: 256m
+
+volumes:
+  victoria-metrics: {}
+  grafana: {}
+  postgres: {}
+  rabbitmq: {}
+  kafka: {}
+  valkey: {}
