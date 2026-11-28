@@ -33,6 +33,22 @@ exposes the collected metrics at `http://localhost:9464/metrics`
 | `feature/metrics-aio-pika` | `messaging.client.operation.duration`, `messaging.client.sent.messages`, `messaging.process.duration`, `messaging.client.consumed.messages` |
 | `feature/metrics-aiokafka` | `messaging.client.*` for send/receive |
 
+## Screenshots
+
+Panels rendered from the live demo (Grafana PNG rendering), one per
+instrumented library:
+
+| Library | Panel |
+|---|---|
+| gRPC | ![gRPC](screenshots/grpc.png) |
+| aiohttp-client | ![aiohttp-client](screenshots/aiohttp-client.png) |
+| aio-pika | ![aio-pika](screenshots/aio-pika.png) |
+| aiokafka | ![aiokafka](screenshots/aiokafka.png) |
+| sqlalchemy | ![sqlalchemy](screenshots/sqlalchemy.png) |
+| redis | ![redis](screenshots/redis.png) |
+| asyncio | ![asyncio](screenshots/asyncio.png) |
+| threading | ![threading](screenshots/threading.png) |
+
 ## Run with Docker Compose
 
 The fastest way: the compose stack starts the app, the brokers it talks to
